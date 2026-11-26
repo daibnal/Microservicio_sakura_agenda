@@ -177,6 +177,17 @@ class ReservaControllerTest {
 	}
 
 	@Test
+	void crearInvitado_SinSesion_Exito() throws Exception {
+		when(reservaService.crearInvitado(any())).thenReturn(new ResultadoReserva(reserva(8L), List.of(reserva(8L)), List.of()));
+
+		mockMvc.perform(post("/api/v1/reservas/invitado")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"nombre\":\"Ana\",\"apellido\":\"Soto\",\"correo\":\"ana@test.com\",\"telefono\":\"+56911111111\",\"servicioId\":10,\"profesionalId\":20,\"fecha\":\"2026-05-10\",\"horaInicio\":\"10:00:00\"}"))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.reserva.id").value(8));
+	}
+
+	@Test
 	void crear_CuerpoVacio_Responde400() throws Exception {
 		mockMvc.perform(post("/api/v1/reservas")
 				.header("Authorization", AUTH)
@@ -319,6 +330,17 @@ class ReservaControllerTest {
 		mockMvc.perform(post("/api/v1/reservas/1/pagos/manual").header("Authorization", AUTH))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.id").value(1));
+	}
+
+	@Test
+	void pagarAbonoCliente_Exito() throws Exception {
+		Reserva confirmada = reserva(1L);
+		confirmada.setEstado(EstadosReserva.CONFIRMADA);
+		when(reservaService.pagarAbonoCliente(1L, sesion, AUTH)).thenReturn(confirmada);
+
+		mockMvc.perform(post("/api/v1/reservas/1/pagos/abono").header("Authorization", AUTH))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.estado").value("CONFIRMADA"));
 	}
 
 	private Reserva reserva(Long id) {

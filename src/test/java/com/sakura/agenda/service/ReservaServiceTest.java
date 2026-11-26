@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -27,6 +28,7 @@ import com.sakura.agenda.client.CatalogoCliente;
 import com.sakura.agenda.client.CategoriaDTO;
 import com.sakura.agenda.client.ConfiguracionCliente;
 import com.sakura.agenda.client.ConfiguracionDTO;
+import com.sakura.agenda.client.InventarioCliente;
 import com.sakura.agenda.client.PagoCliente;
 import com.sakura.agenda.client.PersonalCliente;
 import com.sakura.agenda.client.ProfesionalDTO;
@@ -35,7 +37,10 @@ import com.sakura.agenda.client.SesionDTO;
 import com.sakura.agenda.exception.AccesoDenegadoException;
 import com.sakura.agenda.exception.RecursoNoEncontradoException;
 import com.sakura.agenda.exception.ReglaNegocioException;
+import com.sakura.agenda.model.ComenzarRequest;
 import com.sakura.agenda.model.EstadosReserva;
+import com.sakura.agenda.model.LineaConsumo;
+import com.sakura.agenda.model.Prestacion;
 import com.sakura.agenda.model.PrestacionPedido;
 import com.sakura.agenda.model.MoverReservaRequest;
 import com.sakura.agenda.model.Reserva;
@@ -63,6 +68,9 @@ class ReservaServiceTest {
 
     @Mock
     private PagoCliente pagoCliente;
+
+    @Mock
+    private InventarioCliente inventarioCliente;
 
     @Mock
     private ConfiguracionCliente configuracionCliente;
@@ -138,6 +146,51 @@ class ReservaServiceTest {
         return r;
     }
 
+    private LocalDate fechaHabil(int diasMinimos) {
+        LocalDate fecha = LocalDate.now().plusDays(diasMinimos);
+        while (fecha.getDayOfWeek() == DayOfWeek.SATURDAY || fecha.getDayOfWeek() == DayOfWeek.SUNDAY) {
+            fecha = fecha.plusDays(1);
+        }
+        return fecha;
+    }
+
+    private LocalDate proximo(DayOfWeek dia) {
+        LocalDate fecha = LocalDate.now().plusDays(1);
+        while (fecha.getDayOfWeek() != dia) {
+            fecha = fecha.plusDays(1);
+        }
+        return fecha;
+    }
+
+    private ReservaRequest pedido(LocalDate fecha, LocalTime hora) {
+        ReservaRequest datos = new ReservaRequest();
+        datos.setServicioId(10L);
+        datos.setProfesionalId(20L);
+        datos.setFecha(fecha);
+        datos.setHoraInicio(hora);
+        return datos;
+    }
+
+    private void stubCatalogo(int duracion) {
+        when(catalogoCliente.obtener(10L)).thenReturn(crearServicio(10L, "Corte", duracion, 20000, "Cabello"));
+        when(personalCliente.obtener(20L)).thenReturn(crearProfesional(20L, "Ana"));
+    }
+
+    private void stubGuardado() {
+        ConfiguracionDTO config = new ConfiguracionDTO();
+        config.setPorcentajeAbono(50);
+        when(configuracionCliente.obtener()).thenReturn(config);
+        when(reservaRepository.save(any(Reserva.class))).thenAnswer(i -> i.getArgument(0));
+    }
+
+    private Reserva citaDelCliente(Long id, Long idCliente, String estado, LocalDate fecha, LocalTime horaInicio,
+            int duracion) {
+        Reserva reserva = crearReservaBase(id, idCliente, estado, fecha, horaInicio);
+        reserva.setDuracionMinutos(duracion);
+        reserva.setHoraFin(horaInicio.plusMinutes(duracion));
+        return reserva;
+    }
+
     // ==========================================
     // CALCULAR ABONO
     // ==========================================
@@ -175,7 +228,7 @@ class ReservaServiceTest {
             ReservaRequest datos = new ReservaRequest();
             datos.setServicioId(10L);
             datos.setProfesionalId(20L);
-            datos.setFecha(LocalDate.now().plusDays(2));
+            datos.setFecha(fechaHabil(2));
             datos.setHoraInicio(LocalTime.of(10, 0));
 
             ServicioDTO servicio = crearServicio(10L, "Masaje", 60, 20000, "Spá");
@@ -204,6 +257,179 @@ class ReservaServiceTest {
         }
 
         @Test
+        @DisplayName("Debe rechazar una cita en domingo")
+        void crear_Domingo_LanzaExcepcion() {
+            SesionDTO sesion = crearSesion(1L, "Juan", "Perez", "juan@test.com", "CLIENTE");
+            ReservaRequest datos = pedido(proximo(DayOfWeek.SUNDAY), LocalTime.of(10, 0));
+            when(catalogoCliente.obtener(10L)).thenReturn(crearServicio(10L, "Masaje", 60, 20000, "Spá"));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class, () -> reservaService.crear(sesion, datos));
+
+            assertEquals("El domingo el salón está cerrado", ex.getMessage());
+            verify(reservaRepository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("Debe rechazar el sábado antes de las 10:00")
+        void crear_SabadoAntesDeApertura_LanzaExcepcion() {
+            SesionDTO sesion = crearSesion(1L, "Juan", "Perez", "juan@test.com", "CLIENTE");
+            ReservaRequest datos = pedido(proximo(DayOfWeek.SATURDAY), LocalTime.of(9, 0));
+            when(catalogoCliente.obtener(10L)).thenReturn(crearServicio(10L, "Masaje", 30, 20000, "Spá"));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class, () -> reservaService.crear(sesion, datos));
+
+            assertEquals("El horario es anterior a la apertura del salón", ex.getMessage());
+            verify(reservaRepository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("Debe rechazar un servicio que termina después de las 19:00")
+        void crear_TerminaDespuesDelCierre_LanzaExcepcion() {
+            SesionDTO sesion = crearSesion(1L, "Juan", "Perez", "juan@test.com", "CLIENTE");
+            ReservaRequest datos = pedido(proximo(DayOfWeek.FRIDAY), LocalTime.of(18, 30));
+            when(catalogoCliente.obtener(10L)).thenReturn(crearServicio(10L, "Masaje", 60, 20000, "Spá"));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class, () -> reservaService.crear(sesion, datos));
+
+            assertEquals("El servicio terminaría después del cierre (19:00)", ex.getMessage());
+            verify(reservaRepository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("Debe permitir el viernes a las 18:00 con un servicio de 60 minutos")
+        void crear_ViernesHastaElCierre_Exito() {
+            SesionDTO sesion = crearSesion(1L, "Juan", "Perez", "juan@test.com", "CLIENTE");
+            ReservaRequest datos = pedido(proximo(DayOfWeek.FRIDAY), LocalTime.of(18, 0));
+            when(catalogoCliente.obtener(10L)).thenReturn(crearServicio(10L, "Masaje", 60, 20000, "Spá"));
+            when(personalCliente.obtener(20L)).thenReturn(crearProfesional(20L, "Carlos"));
+            ConfiguracionDTO config = new ConfiguracionDTO();
+            config.setPorcentajeAbono(50);
+            when(configuracionCliente.obtener()).thenReturn(config);
+            when(reservaRepository.save(any(Reserva.class))).thenAnswer(i -> i.getArgument(0));
+
+            ResultadoReserva resultado = reservaService.crear(sesion, datos);
+
+            assertEquals(LocalTime.of(18, 0), resultado.getReserva().getHoraInicio());
+            assertEquals(LocalTime.of(19, 0), resultado.getReserva().getHoraFin());
+        }
+
+        @Test
+        @DisplayName("Debe rechazar una cita nueva que se solapa con otra del mismo cliente")
+        void crear_SolapaConCitaDelMismoCliente_LanzaExcepcion() {
+            SesionDTO sesion = crearSesion(1L, "Juan", "Perez", "juan@test.com", "CLIENTE");
+            LocalDate fecha = fechaHabil(2);
+            ReservaRequest datos = pedido(fecha, LocalTime.of(9, 0));
+            stubCatalogo(60);
+            Reserva existente = citaDelCliente(5L, 1L, EstadosReserva.CONFIRMADA, fecha, LocalTime.of(9, 0), 60);
+
+            when(reservaRepository.findByIdClienteOrderByFechaDescHoraInicioDesc(1L)).thenReturn(List.of(existente));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class, () -> reservaService.crear(sesion, datos));
+
+            assertEquals("Ya tienes una cita en ese horario", ex.getMessage());
+            verify(reservaRepository, never()).save(any());
+            verify(reservaRepository).findByIdClienteOrderByFechaDescHoraInicioDesc(1L);
+        }
+
+        @Test
+        @DisplayName("Debe rechazar un horario que empieza durante una cita existente, según la duración")
+        void crear_EmpiezaDuranteCitaExistente_LanzaExcepcion() {
+            SesionDTO sesion = crearSesion(1L, "Juan", "Perez", "juan@test.com", "CLIENTE");
+            LocalDate fecha = fechaHabil(2);
+            ReservaRequest datos = pedido(fecha, LocalTime.of(9, 30));
+            stubCatalogo(60);
+            Reserva existente = citaDelCliente(5L, 1L, EstadosReserva.CONFIRMADA, fecha, LocalTime.of(9, 0), 60);
+            existente.setHoraFin(LocalTime.of(9, 15));
+
+            when(reservaRepository.findByIdClienteOrderByFechaDescHoraInicioDesc(1L)).thenReturn(List.of(existente));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class, () -> reservaService.crear(sesion, datos));
+
+            assertEquals("Ya tienes una cita en ese horario", ex.getMessage());
+            verify(reservaRepository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("Debe permitir el horario que empieza justo cuando termina la cita anterior")
+        void crear_HorarioContiguo_Exito() {
+            SesionDTO sesion = crearSesion(1L, "Juan", "Perez", "juan@test.com", "CLIENTE");
+            LocalDate fecha = fechaHabil(2);
+            ReservaRequest datos = pedido(fecha, LocalTime.of(10, 0));
+            stubCatalogo(60);
+            stubGuardado();
+            Reserva existente = citaDelCliente(5L, 1L, EstadosReserva.CONFIRMADA, fecha, LocalTime.of(9, 0), 60);
+
+            when(reservaRepository.findByIdClienteOrderByFechaDescHoraInicioDesc(1L)).thenReturn(List.of(existente));
+
+            ResultadoReserva resultado = reservaService.crear(sesion, datos);
+
+            assertEquals(LocalTime.of(10, 0), resultado.getReserva().getHoraInicio());
+            assertEquals(LocalTime.of(11, 0), resultado.getReserva().getHoraFin());
+            verify(reservaRepository).save(any(Reserva.class));
+        }
+
+        @Test
+        @DisplayName("Debe permitir el mismo horario si la cita anterior está cancelada o ya venció el pago")
+        void crear_CitaCanceladaOPagoVencido_Exito() {
+            SesionDTO sesion = crearSesion(1L, "Juan", "Perez", "juan@test.com", "CLIENTE");
+            LocalDate fecha = fechaHabil(2);
+            ReservaRequest datos = pedido(fecha, LocalTime.of(9, 0));
+            stubCatalogo(60);
+            stubGuardado();
+            Reserva cancelada = citaDelCliente(5L, 1L, EstadosReserva.CANCELADA, fecha, LocalTime.of(9, 0), 60);
+            Reserva vencida = citaDelCliente(6L, 1L, EstadosReserva.PENDIENTE_PAGO, fecha, LocalTime.of(9, 0), 60);
+            vencida.setExpiraEn(LocalDateTime.now().minusMinutes(5));
+
+            when(reservaRepository.findByIdClienteOrderByFechaDescHoraInicioDesc(1L))
+                    .thenReturn(List.of(cancelada, vencida));
+
+            ResultadoReserva resultado = reservaService.crear(sesion, datos);
+
+            assertNotNull(resultado.getReserva());
+            verify(reservaRepository).save(any(Reserva.class));
+        }
+
+        @Test
+        @DisplayName("Debe crear una cita de invitado sin id de cliente")
+        void crearInvitado_SinCuenta_Exito() {
+            ReservaRequest datos = new ReservaRequest();
+            datos.setNombre("Ana");
+            datos.setApellido("Soto");
+            datos.setCorreo("ana@test.com");
+            datos.setTelefono("+56911111111");
+            datos.setServicioId(10L);
+            datos.setProfesionalId(20L);
+            datos.setFecha(fechaHabil(2));
+            datos.setHoraInicio(LocalTime.of(10, 0));
+
+            when(catalogoCliente.obtener(10L)).thenReturn(crearServicio(10L, "Masaje", 60, 20000, "Spá"));
+            when(personalCliente.obtener(20L)).thenReturn(crearProfesional(20L, "Carlos"));
+            ConfiguracionDTO config = new ConfiguracionDTO();
+            config.setPorcentajeAbono(50);
+            when(configuracionCliente.obtener()).thenReturn(config);
+            when(reservaRepository.save(any(Reserva.class))).thenAnswer(i -> i.getArgument(0));
+
+            ResultadoReserva resultado = reservaService.crearInvitado(datos);
+
+            assertNull(resultado.getReserva().getIdCliente());
+            assertEquals("Ana Soto", resultado.getReserva().getNombreCliente());
+            assertEquals("ana@test.com", resultado.getReserva().getCorreoCliente());
+            assertEquals("+56911111111", resultado.getReserva().getTelefonoCliente());
+            assertEquals(EstadosReserva.PENDIENTE_PAGO, resultado.getReserva().getEstado());
+        }
+
+        @Test
+        @DisplayName("Debe rechazar una cita de invitado sin teléfono")
+        void crearInvitado_SinTelefono_LanzaExcepcion() {
+            ReservaRequest datos = new ReservaRequest();
+            datos.setNombre("Ana");
+            datos.setCorreo("ana@test.com");
+
+            assertThrows(ReglaNegocioException.class, () -> reservaService.crearInvitado(datos));
+            verify(reservaRepository, never()).save(any());
+        }
+
+        @Test
         @DisplayName("Debe encadenar prestaciones de profesionales distintos en una sola cita")
         void crear_DosPrestaciones_SumaDuracionYEncadenaHorarios() {
             SesionDTO sesion = crearSesion(1L, "Juan", "Perez", "juan@test.com", "CLIENTE");
@@ -214,7 +440,7 @@ class ReservaServiceTest {
             unas.setServicioId(11L);
             unas.setProfesionalId(30L);
             ReservaRequest datos = new ReservaRequest();
-            datos.setFecha(LocalDate.now().plusDays(2));
+            datos.setFecha(fechaHabil(2));
             datos.setHoraInicio(LocalTime.of(10, 0));
             datos.setPrestaciones(List.of(lifting, unas));
 
@@ -250,7 +476,7 @@ class ReservaServiceTest {
             ReservaRequest datos = new ReservaRequest();
             datos.setServicioId(10L);
             datos.setProfesionalId(20L);
-            datos.setFecha(LocalDate.now().plusDays(2));
+            datos.setFecha(fechaHabil(2));
             datos.setHoraInicio(LocalTime.of(10, 0));
 
             ServicioDTO servicio = crearServicio(10L, "Masaje", 60, 20000, null);
@@ -279,7 +505,7 @@ class ReservaServiceTest {
             ReservaRequest datos = new ReservaRequest();
             datos.setServicioId(10L);
             datos.setProfesionalId(20L);
-            datos.setFecha(LocalDate.now().plusDays(2));
+            datos.setFecha(fechaHabil(2));
             datos.setHoraInicio(LocalTime.of(10, 0));
             datos.setRecurrencia("quincenal");
 
@@ -307,7 +533,7 @@ class ReservaServiceTest {
             datos.setRepeticiones(0);
             datos.setServicioId(10L);
             datos.setProfesionalId(20L);
-            datos.setFecha(LocalDate.now().plusDays(1));
+            datos.setFecha(fechaHabil(1));
             datos.setHoraInicio(LocalTime.of(10, 0));
 
             ConfiguracionDTO config = new ConfiguracionDTO();
@@ -327,7 +553,7 @@ class ReservaServiceTest {
         @DisplayName("Debe crear serie de reservas quincenales y omitir las fechas no disponibles")
         void crear_RecurrenciaQuincenal_OmitirFechasConOcupacion() {
             SesionDTO sesion = crearSesion(1L, "Juan", "Gomez", "juan@test.com", "CLIENTE");
-            LocalDate fechaInicial = LocalDate.now().plusDays(1);
+            LocalDate fechaInicial = fechaHabil(1);
             ReservaRequest datos = new ReservaRequest();
             datos.setServicioId(10L);
             datos.setProfesionalId(20L);
@@ -472,6 +698,15 @@ class ReservaServiceTest {
                     () -> reservaService.exigirDuenoOAdmin(reserva, intruso));
 
             assertEquals("No puede operar una reserva de otro cliente", ex.getMessage());
+        }
+
+        @Test
+        @DisplayName("exigirDuenoOAdmin rechaza a un cliente si la cita no tiene dueño")
+        void exigirDuenoOAdmin_Invitado_LanzaExcepcion() {
+            Reserva reserva = crearReservaBase(1L, null, EstadosReserva.PENDIENTE_PAGO, LocalDate.now(), LocalTime.now());
+            SesionDTO cliente = crearSesion(7L, "Ana", "Soto", "ana@test.com", "CLIENTE");
+
+            assertThrows(AccesoDenegadoException.class, () -> reservaService.exigirDuenoOAdmin(reserva, cliente));
         }
     }
 
@@ -1081,6 +1316,23 @@ class ReservaServiceTest {
         }
 
         @Test
+        @DisplayName("registrarSaldo() cobra el resto de una cita ya comenzada y la deja en proceso")
+        void registrarSaldo_EnProceso_CobraElResto() {
+            Reserva reserva = crearReservaBase(1L, 100L, EstadosReserva.EN_PROCESO, LocalDate.now(), LocalTime.now());
+            reserva.setMontoTotal(10000);
+            reserva.setMontoPagado(5000);
+
+            when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+            when(reservaRepository.save(any(Reserva.class))).thenAnswer(i -> i.getArgument(0));
+
+            Reserva resultado = reservaService.registrarSaldo(1L, "AUTH-SALDO");
+
+            assertEquals(EstadosReserva.EN_PROCESO, resultado.getEstado());
+            assertEquals(10000, resultado.getMontoPagado());
+            verify(pagoCliente).registrar(reserva, "SALDO", 5000, true, "AUTH-SALDO");
+        }
+
+        @Test
         @DisplayName("registrarManual() aprueba el abono directamente y confirma la reserva")
         void registrarManual_Exito() {
             Reserva reserva = crearReservaBase(1L, 100L, EstadosReserva.PENDIENTE_PAGO, LocalDate.now(), LocalTime.now());
@@ -1098,6 +1350,56 @@ class ReservaServiceTest {
         }
 
         @Test
+        @DisplayName("pagarAbonoCliente() cobra solo el abono del dueño y confirma la reserva")
+        void pagarAbonoCliente_Dueno_ConfirmaSoloElAbono() {
+            Reserva reserva = crearReservaBase(1L, 100L, EstadosReserva.PENDIENTE_PAGO, LocalDate.now(), LocalTime.now());
+            reserva.setMontoTotal(10000);
+            reserva.setMontoAbono(3000);
+            reserva.setMontoPagado(0);
+            SesionDTO dueno = crearSesion(100L, "Juan", "Perez", "juan@example.com", "CLIENTE");
+
+            when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+            when(reservaRepository.save(any(Reserva.class))).thenAnswer(i -> i.getArgument(0));
+
+            Reserva resultado = reservaService.pagarAbonoCliente(1L, dueno, "CLIENTE-AUTH");
+
+            assertEquals(EstadosReserva.CONFIRMADA, resultado.getEstado());
+            assertEquals(3000, resultado.getMontoPagado());
+            assertEquals(10000, resultado.getMontoTotal());
+            verify(pagoCliente).registrar(reserva, "ABONO", 3000, true, "CLIENTE-AUTH");
+            verify(pagoCliente, never()).registrar(eq(reserva), eq("SALDO"), anyInt(), anyBoolean(), any());
+            verify(notificacionService).confirmar(reserva);
+        }
+
+        @Test
+        @DisplayName("pagarAbonoCliente() rechaza a un cliente que no es el dueño")
+        void pagarAbonoCliente_OtroCliente_LanzaExcepcion() {
+            Reserva reserva = crearReservaBase(1L, 100L, EstadosReserva.PENDIENTE_PAGO, LocalDate.now(), LocalTime.now());
+            SesionDTO intruso = crearSesion(999L, "Ana", "Lopez", "ana@example.com", "CLIENTE");
+            when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+
+            assertThrows(AccesoDenegadoException.class,
+                    () -> reservaService.pagarAbonoCliente(1L, intruso, "OTRO-AUTH"));
+
+            verifyNoInteractions(pagoCliente);
+            assertEquals(EstadosReserva.PENDIENTE_PAGO, reserva.getEstado());
+            assertEquals(0, reserva.getMontoPagado());
+        }
+
+        @Test
+        @DisplayName("pagarAbonoCliente() rechaza una cita sin cliente dueño")
+        void pagarAbonoCliente_SinDueno_LanzaExcepcion() {
+            Reserva reserva = crearReservaBase(1L, null, EstadosReserva.PENDIENTE_PAGO, LocalDate.now(), LocalTime.now());
+            SesionDTO cliente = crearSesion(100L, "Juan", "Perez", "juan@example.com", "CLIENTE");
+            when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+
+            assertThrows(AccesoDenegadoException.class,
+                    () -> reservaService.pagarAbonoCliente(1L, cliente, "CLIENTE-AUTH"));
+
+            verifyNoInteractions(pagoCliente);
+        }
+
+        @Test
         @DisplayName("registrarManual() lanza ReglaNegocioException si la reserva no está pendiente de pago")
         void registrarManual_NoPendiente_LanzaExcepcion() {
             Reserva reserva = crearReservaBase(1L, 100L, EstadosReserva.CONFIRMADA, LocalDate.now(), LocalTime.now());
@@ -1108,6 +1410,112 @@ class ReservaServiceTest {
 
             assertEquals("La reserva no está pendiente de pago", ex.getMessage());
             verifyNoInteractions(pagoCliente);
+        }
+    }
+
+    @Nested
+    @DisplayName("Comenzar cita descuenta insumos")
+    class ComenzarTests {
+
+        @Test
+        @DisplayName("comenzar() inicia una cita con abono (CONFIRMADA) y envía los insumos")
+        void comenzar_EnviaSeleccionAInventario() {
+            Reserva reserva = reservaConfirmada();
+            when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+            when(personalCliente.porUsuario(3L)).thenReturn(crearProfesional(20L, "Carlos"));
+            when(reservaRepository.save(any(Reserva.class))).thenAnswer(i -> i.getArgument(0));
+
+            LineaConsumo linea = new LineaConsumo();
+            linea.setInsumoId(4L);
+            linea.setUsos(1);
+            ComenzarRequest datos = new ComenzarRequest();
+            datos.setLineas(List.of(linea));
+
+            Reserva resultado = reservaService.comenzar(1L, 7L,
+                    crearSesion(3L, "Carlos", "Pérez", "carlos@sakura.cl", "PROFESIONAL"), datos, "Bearer token");
+
+            assertEquals(EstadosReserva.EN_PROCESO, resultado.getEstado());
+            assertTrue(reserva.getPrestaciones().get(0).isIniciada());
+            verify(inventarioCliente).consumir(1L, 7L, datos.getLineas(), "Peluquería", "Bearer token");
+        }
+
+        @Test
+        @DisplayName("comenzar() también inicia una cita pagada por completo")
+        void comenzar_PagadaCompleta_Inicia() {
+            Reserva reserva = reservaConfirmada();
+            reserva.setEstado(EstadosReserva.PAGADA_COMPLETA);
+            reserva.setMontoPagado(reserva.getMontoTotal());
+            when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+            when(personalCliente.porUsuario(3L)).thenReturn(crearProfesional(20L, "Carlos"));
+            when(reservaRepository.save(any(Reserva.class))).thenAnswer(i -> i.getArgument(0));
+
+            Reserva resultado = reservaService.comenzar(1L, 7L,
+                    crearSesion(3L, "Carlos", "Pérez", "carlos@sakura.cl", "PROFESIONAL"), new ComenzarRequest(),
+                    "Bearer token");
+
+            assertEquals(EstadosReserva.EN_PROCESO, resultado.getEstado());
+            assertTrue(reserva.getPrestaciones().get(0).isIniciada());
+        }
+
+        @Test
+        @DisplayName("comenzar() no inicia si el abono no está pagado")
+        void comenzar_SinAbono_NoInicia() {
+            Reserva reserva = reservaConfirmada();
+            reserva.setEstado(EstadosReserva.PENDIENTE_PAGO);
+            reserva.setMontoPagado(0);
+            when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+            when(personalCliente.porUsuario(3L)).thenReturn(crearProfesional(20L, "Carlos"));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class, () -> reservaService.comenzar(1L, 7L,
+                    crearSesion(3L, "Carlos", "Pérez", "carlos@sakura.cl", "PROFESIONAL"), new ComenzarRequest(),
+                    "Bearer token"));
+
+            assertEquals("Solo se puede comenzar una cita con el abono pagado", ex.getMessage());
+            assertFalse(reserva.getPrestaciones().get(0).isIniciada());
+            verifyNoInteractions(inventarioCliente);
+            verify(reservaRepository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("comenzar() no inicia la cita si inventario rechaza el insumo sin usos")
+        void comenzar_SinUsos_NoInicia() {
+            Reserva reserva = reservaConfirmada();
+            when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+            when(personalCliente.porUsuario(3L)).thenReturn(crearProfesional(20L, "Carlos"));
+            doThrow(new ReglaNegocioException("No quedan usos de Esmalte blanco"))
+                    .when(inventarioCliente).consumir(any(), any(), any(), any(), any());
+
+            ComenzarRequest datos = new ComenzarRequest();
+            LineaConsumo linea = new LineaConsumo();
+            linea.setInsumoId(4L);
+            linea.setUsos(1);
+            datos.setLineas(List.of(linea));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class, () -> reservaService.comenzar(1L, 7L,
+                    crearSesion(3L, "Carlos", "Pérez", "carlos@sakura.cl", "PROFESIONAL"), datos, "Bearer token"));
+
+            assertEquals("No quedan usos de Esmalte blanco", ex.getMessage());
+            assertFalse(reserva.getPrestaciones().get(0).isIniciada());
+            verify(reservaRepository, never()).save(any());
+        }
+
+        private Reserva reservaConfirmada() {
+            Reserva reserva = crearReservaBase(1L, 5L, EstadosReserva.CONFIRMADA, LocalDate.now().plusDays(1), LocalTime.of(10, 0));
+            Prestacion prestacion = new Prestacion();
+            prestacion.setId(7L);
+            prestacion.setOrden(1);
+            prestacion.setServicioId(10L);
+            prestacion.setNombreServicio("Corte de Cabello");
+            prestacion.setNombreCategoria("Peluquería");
+            prestacion.setDuracionMinutos(30);
+            prestacion.setPrecio(10000);
+            prestacion.setProfesionalId(20L);
+            prestacion.setNombreProfesional("Carlos");
+            prestacion.setHoraInicio(LocalTime.of(10, 0));
+            prestacion.setHoraFin(LocalTime.of(10, 30));
+            reserva.setMontoPagado(reserva.getMontoAbono());
+            reserva.agregarPrestacion(prestacion);
+            return reserva;
         }
     }
 }

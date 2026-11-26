@@ -12,6 +12,8 @@ public class ProfesionalDTO {
 
 	private String nombre;
 
+	private String especialidad;
+
 	private boolean activo;
 
 }

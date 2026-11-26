@@ -13,6 +13,8 @@ public class SesionDTO {
 
 	private String correo;
 
+	private String telefono;
+
 	private String rol;
 
 	private String token;

@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.Collections;
@@ -21,6 +22,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.sakura.agenda.client.AusenciaDTO;
 import com.sakura.agenda.client.CatalogoCliente;
+import com.sakura.agenda.client.CategoriaDTO;
 import com.sakura.agenda.client.ConfiguracionCliente;
 import com.sakura.agenda.client.ConfiguracionDTO;
 import com.sakura.agenda.client.PersonalCliente;
@@ -64,7 +66,7 @@ class DisponibilidadServiceTest {
     void setUp() {
         profesionalId = 1L;
         servicioId = 10L;
-        fechaFutura = LocalDate.now().plusDays(5);
+        fechaFutura = fechaHabil(2);
         horaValida = LocalTime.of(10, 0);
 
         // Configuración por defecto para anticipación
@@ -72,6 +74,22 @@ class DisponibilidadServiceTest {
         config.setDiasAnticipacionMaxima(30);
         config.setHorasAnticipacionMinima(2);
         lenient().when(configuracionCliente.obtener()).thenReturn(config);
+    }
+
+    private LocalDate fechaHabil(int diasMinimos) {
+        LocalDate fecha = LocalDate.now().plusDays(diasMinimos);
+        while (fecha.getDayOfWeek() == DayOfWeek.SATURDAY || fecha.getDayOfWeek() == DayOfWeek.SUNDAY) {
+            fecha = fecha.plusDays(1);
+        }
+        return fecha;
+    }
+
+    private LocalDate proximo(DayOfWeek dia) {
+        LocalDate fecha = LocalDate.now().plusDays(1);
+        while (fecha.getDayOfWeek() != dia) {
+            fecha = fecha.plusDays(1);
+        }
+        return fecha;
     }
 
     private ProfesionalDTO crearProfesional(boolean activo) {
@@ -450,6 +468,81 @@ class DisponibilidadServiceTest {
 
             assertEquals("El horario está fuera del turno del profesional", ex.getMessage());
         }
+
+        @Test
+        @DisplayName("Rechaza el domingo aunque el profesional tenga turno")
+        void verificarLibre_Domingo_LanzaExcepcion() {
+            LocalDate domingo = proximo(DayOfWeek.SUNDAY);
+            ServicioDTO servicio = crearServicio(true, 30);
+            when(catalogoCliente.obtener(servicioId)).thenReturn(servicio);
+            when(personalCliente.obtener(profesionalId)).thenReturn(crearProfesional(true));
+            when(personalCliente.servicios(profesionalId)).thenReturn(List.of(servicio));
+            when(personalCliente.ausencias(profesionalId)).thenReturn(Collections.emptyList());
+            when(personalCliente.turnos(profesionalId)).thenReturn(List.of(
+                    crearTurno(7, LocalTime.of(9, 0), LocalTime.of(19, 0), null, null)));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class,
+                    () -> disponibilidadService.verificarLibre(profesionalId, servicioId, domingo, LocalTime.of(10, 0), null));
+
+            assertEquals("El domingo el salón está cerrado", ex.getMessage());
+        }
+
+        @Test
+        @DisplayName("Rechaza el sábado antes de las 10:00")
+        void verificarLibre_SabadoTemprano_LanzaExcepcion() {
+            LocalDate sabado = proximo(DayOfWeek.SATURDAY);
+            ServicioDTO servicio = crearServicio(true, 30);
+            when(catalogoCliente.obtener(servicioId)).thenReturn(servicio);
+            when(personalCliente.obtener(profesionalId)).thenReturn(crearProfesional(true));
+            when(personalCliente.servicios(profesionalId)).thenReturn(List.of(servicio));
+            when(personalCliente.ausencias(profesionalId)).thenReturn(Collections.emptyList());
+            when(personalCliente.turnos(profesionalId)).thenReturn(List.of(
+                    crearTurno(6, LocalTime.of(8, 0), LocalTime.of(19, 0), null, null)));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class,
+                    () -> disponibilidadService.verificarLibre(profesionalId, servicioId, sabado, LocalTime.of(9, 0), null));
+
+            assertEquals("El horario es anterior a la apertura del salón", ex.getMessage());
+        }
+
+        @Test
+        @DisplayName("Rechaza un servicio que terminaría después de las 19:00")
+        void verificarLibre_TerminaDespuesDelCierre_LanzaExcepcion() {
+            LocalDate viernes = proximo(DayOfWeek.FRIDAY);
+            ServicioDTO servicio = crearServicio(true, 60);
+            when(catalogoCliente.obtener(servicioId)).thenReturn(servicio);
+            when(personalCliente.obtener(profesionalId)).thenReturn(crearProfesional(true));
+            when(personalCliente.servicios(profesionalId)).thenReturn(List.of(servicio));
+            when(personalCliente.ausencias(profesionalId)).thenReturn(Collections.emptyList());
+            when(personalCliente.turnos(profesionalId)).thenReturn(List.of(
+                    crearTurno(5, LocalTime.of(9, 0), LocalTime.of(20, 0), null, null)));
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class,
+                    () -> disponibilidadService.verificarLibre(profesionalId, servicioId, viernes, LocalTime.of(18, 30), null));
+
+            assertEquals("El servicio terminaría después del cierre (19:00)", ex.getMessage());
+        }
+
+        @Test
+        @DisplayName("Acepta a quien tiene especialidad Manicure para la categoría Uñas")
+        void verificarLibre_EspecialidadManicure_NoExigeVinculoDeServicio() {
+            ServicioDTO servicio = crearServicio(true, 30);
+            CategoriaDTO categoria = new CategoriaDTO();
+            categoria.setNombre("Uñas");
+            servicio.setCategoria(categoria);
+            ProfesionalDTO profesional = crearProfesional(true);
+            profesional.setEspecialidad("Manicure");
+            when(catalogoCliente.obtener(servicioId)).thenReturn(servicio);
+            when(personalCliente.obtener(profesionalId)).thenReturn(profesional);
+            when(personalCliente.ausencias(profesionalId)).thenReturn(Collections.emptyList());
+            when(personalCliente.turnos(profesionalId)).thenReturn(Collections.emptyList());
+
+            ReglaNegocioException ex = assertThrows(ReglaNegocioException.class,
+                    () -> disponibilidadService.verificarLibre(profesionalId, servicioId, fechaFutura, horaValida, null));
+
+            assertEquals("El horario está fuera del turno del profesional", ex.getMessage());
+            verify(personalCliente, never()).servicios(any());
+        }
     }
 
     @Nested
@@ -704,6 +797,7 @@ class DisponibilidadServiceTest {
             LocalTime ahora = LocalTime.now().withNano(0);
             LocalTime inicio = ahora.plusMinutes(1);
             org.junit.jupiter.api.Assumptions.assumeTrue(inicio.isAfter(ahora) && inicio.plusMinutes(20).isAfter(inicio));
+            org.junit.jupiter.api.Assumptions.assumeTrue(HorarioSalon.acepta(LocalDate.now(), inicio, 20));
 
             ServicioDTO servicio = crearServicio(true, 20);
             when(catalogoCliente.obtener(servicioId)).thenReturn(servicio);

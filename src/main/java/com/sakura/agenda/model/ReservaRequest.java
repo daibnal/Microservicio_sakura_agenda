@@ -39,6 +39,18 @@ public class ReservaRequest {
 	@Size(max = 500, message = "Las notas no pueden superar 500 caracteres")
 	private String notas;
 
+	@Size(max = 50, message = "El nombre no puede superar 50 caracteres")
+	private String nombre;
+
+	@Size(max = 50, message = "El apellido no puede superar 50 caracteres")
+	private String apellido;
+
+	@Size(max = 250, message = "El correo no puede superar 250 caracteres")
+	private String correo;
+
+	@Size(max = 20, message = "El teléfono no puede superar 20 caracteres")
+	private String telefono;
+
 	private String recurrencia;
 
 	private Integer repeticiones;

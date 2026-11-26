@@ -30,4 +30,12 @@ public class SesionGuard {
 		return sesion;
 	}
 
+	public SesionDTO exigirProfesional(String authorization) {
+		SesionDTO sesion = exigirSesion(authorization);
+		if (!"PROFESIONAL".equals(sesion.getRol())) {
+			throw new AccesoDenegadoException("No tiene permiso para esta acción");
+		}
+		return sesion;
+	}
+
 }

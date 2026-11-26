@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import com.sakura.agenda.client.CatalogoCliente;
 import com.sakura.agenda.client.ConfiguracionCliente;
+import com.sakura.agenda.client.InventarioCliente;
 import com.sakura.agenda.client.PagoCliente;
 import com.sakura.agenda.client.PersonalCliente;
 import com.sakura.agenda.client.ProfesionalDTO;
@@ -21,7 +22,9 @@ import com.sakura.agenda.client.SesionDTO;
 import com.sakura.agenda.exception.AccesoDenegadoException;
 import com.sakura.agenda.exception.RecursoNoEncontradoException;
 import com.sakura.agenda.exception.ReglaNegocioException;
+import com.sakura.agenda.model.ComenzarRequest;
 import com.sakura.agenda.model.EstadosReserva;
+import com.sakura.agenda.model.TurnosDia;
 import com.sakura.agenda.model.MoverReservaRequest;
 import com.sakura.agenda.model.Prestacion;
 import com.sakura.agenda.model.PrestacionPedido;
@@ -58,6 +61,9 @@ public class ReservaService {
 	@Autowired
 	private ConfiguracionCliente configuracionCliente;
 
+	@Autowired
+	private InventarioCliente inventarioCliente;
+
 	@Value("${sakura.reserva.plazo-minutos}")
 	private int plazoMinutos;
 
@@ -66,7 +72,25 @@ public class ReservaService {
 	}
 
 	public ResultadoReserva crear(SesionDTO sesion, ReservaRequest datos) {
-		Reserva reserva = armar(sesion, datos, datos.getFecha(), null);
+		return persistir(datos, sesion.getId(), nombreDeSesion(sesion), sesion.getCorreo(), sesion.getTelefono());
+	}
+
+	public ResultadoReserva crearInvitado(ReservaRequest datos) {
+		if (datos.getNombre() == null || datos.getNombre().isBlank()) {
+			throw new ReglaNegocioException("El nombre es obligatorio");
+		}
+		if (datos.getCorreo() == null || datos.getCorreo().isBlank()) {
+			throw new ReglaNegocioException("El correo es obligatorio");
+		}
+		if (datos.getTelefono() == null || datos.getTelefono().isBlank()) {
+			throw new ReglaNegocioException("El teléfono es obligatorio");
+		}
+		return persistir(datos, null, nombreInvitado(datos), datos.getCorreo().trim(), datos.getTelefono().trim());
+	}
+
+	private ResultadoReserva persistir(ReservaRequest datos, Long idCliente, String nombre, String correo,
+			String telefono) {
+		Reserva reserva = armar(datos, datos.getFecha(), null, idCliente, nombre, correo, telefono);
 		List<Reserva> generadas = new ArrayList<>();
 		generadas.add(reserva);
 		List<LocalDate> omitidas = new ArrayList<>();
@@ -81,7 +105,7 @@ public class ReservaService {
 			for (int i = 1; i < repeticiones; i++) {
 				LocalDate fecha = datos.getFecha().plusDays(14L * i);
 				try {
-					generadas.add(armar(sesion, datos, fecha, serie));
+					generadas.add(armar(datos, fecha, serie, idCliente, nombre, correo, telefono));
 				} catch (ReglaNegocioException ex) {
 					omitidas.add(fecha);
 				}
@@ -90,7 +114,24 @@ public class ReservaService {
 		return new ResultadoReserva(reserva, generadas, omitidas);
 	}
 
-	private Reserva armar(SesionDTO sesion, ReservaRequest datos, LocalDate fecha, String serieId) {
+	private String nombreDeSesion(SesionDTO sesion) {
+		String nombre = sesion.getNombre();
+		if (sesion.getApellido() != null && !sesion.getApellido().isBlank()) {
+			nombre = nombre + " " + sesion.getApellido();
+		}
+		return nombre;
+	}
+
+	private String nombreInvitado(ReservaRequest datos) {
+		String nombre = datos.getNombre().trim();
+		if (datos.getApellido() != null && !datos.getApellido().isBlank()) {
+			nombre = nombre + " " + datos.getApellido().trim();
+		}
+		return nombre;
+	}
+
+	private Reserva armar(ReservaRequest datos, LocalDate fecha, String serieId, Long idCliente, String nombre,
+			String correo, String telefono) {
 		List<PrestacionPedido> pedidos = pedidos(datos);
 		LocalTime cursor = datos.getHoraInicio();
 		List<Prestacion> lineas = new ArrayList<>();
@@ -101,6 +142,7 @@ public class ReservaService {
 			PrestacionPedido pedido = pedidos.get(i);
 			ServicioDTO servicio = catalogoCliente.obtener(pedido.getServicioId());
 			ProfesionalDTO profesional = personalCliente.obtener(pedido.getProfesionalId());
+			HorarioSalon.validar(fecha, cursor, servicio.getDuracionMinutos());
 			disponibilidadService.verificarLibre(profesional.getId(), servicio.getId(), fecha, cursor, null);
 			LocalTime fin = cursor.plusMinutes(servicio.getDuracionMinutos());
 			String categoria = servicio.getCategoria() == null ? "" : servicio.getCategoria().getNombre();
@@ -125,16 +167,15 @@ public class ReservaService {
 			cursor = fin;
 		}
 		Prestacion primera = lineas.get(0);
-
-		String nombre = sesion.getNombre();
-		if (sesion.getApellido() != null && !sesion.getApellido().isBlank()) {
-			nombre = nombre + " " + sesion.getApellido();
+		if (idCliente != null) {
+			verificarClienteLibre(idCliente, fecha, datos.getHoraInicio(), cursor, null);
 		}
 
 		Reserva reserva = new Reserva();
-		reserva.setIdCliente(sesion.getId());
-		reserva.setCorreoCliente(sesion.getCorreo());
+		reserva.setIdCliente(idCliente);
+		reserva.setCorreoCliente(correo);
 		reserva.setNombreCliente(nombre);
+		reserva.setTelefonoCliente(telefono);
 		reserva.setServicioId(primera.getServicioId());
 		reserva.setNombreServicio(recortar(String.join(", ", nombres), 120));
 		reserva.setDuracionMinutos(minutos);
@@ -183,6 +224,102 @@ public class ReservaService {
 		return reservaRepository.findByIdClienteOrderByFechaDescHoraInicioDesc(idCliente);
 	}
 
+	public TurnosDia misTurnos(SesionDTO sesion, LocalDate fecha) {
+		ProfesionalDTO profesional = personalCliente.porUsuario(sesion.getId());
+		List<Reserva> reservas = new ArrayList<>();
+		for (Reserva reserva : reservaRepository.findTurnos(profesional.getId(), fecha)) {
+			reservas.add(asegurarLineas(reserva));
+		}
+		return new TurnosDia(profesional.getId(), profesional.getNombre(), reservas);
+	}
+
+	public Reserva comenzar(Long reservaId, Long prestacionId, SesionDTO sesion, ComenzarRequest datos,
+			String authorization) {
+		Reserva reserva = asegurarLineas(buscar(reservaId));
+		Prestacion prestacion = lineas(reserva).stream()
+				.filter(item -> prestacionId.equals(item.getId()))
+				.findFirst()
+				.orElseThrow(() -> new RecursoNoEncontradoException("No existe la prestación"));
+		ProfesionalDTO profesional = personalCliente.porUsuario(sesion.getId());
+		if (!profesional.getId().equals(prestacion.getProfesionalId())) {
+			throw new AccesoDenegadoException("Esta cita no está asignada a tu usuario");
+		}
+		if (prestacion.isIniciada()) {
+			return reserva;
+		}
+		if (!abonoAsegurado(reserva)) {
+			throw new ReglaNegocioException("Solo se puede comenzar una cita con el abono pagado");
+		}
+		inventarioCliente.consumir(reservaId, prestacionId,
+				datos == null ? List.of() : datos.getLineas(), prestacion.getNombreCategoria(), authorization);
+		prestacion.setIniciada(true);
+		reserva.setEstado(EstadosReserva.EN_PROCESO);
+		return reservaRepository.save(reserva);
+	}
+
+	private void verificarClienteLibre(Long idCliente, LocalDate fecha, LocalTime horaInicio, LocalTime horaFin,
+			Long excluirId) {
+		List<Reserva> propias = reservaRepository.findByIdClienteOrderByFechaDescHoraInicioDesc(idCliente);
+		if (propias == null || propias.isEmpty()) {
+			return;
+		}
+		for (Reserva reserva : propias) {
+			if (excluirId != null && excluirId.equals(reserva.getId())) {
+				continue;
+			}
+			if (reserva.getHoraInicio() == null || !fecha.equals(reserva.getFecha()) || !ocupaElHorario(reserva)) {
+				continue;
+			}
+			if (seSolapan(horaInicio, horaFin, reserva.getHoraInicio(), finDe(reserva))) {
+				throw new ReglaNegocioException("Ya tienes una cita en ese horario");
+			}
+		}
+	}
+
+	private boolean ocupaElHorario(Reserva reserva) {
+		String estado = reserva.getEstado();
+		if (EstadosReserva.CONFIRMADA.equals(estado) || EstadosReserva.PAGADA_COMPLETA.equals(estado)
+				|| EstadosReserva.EN_PROCESO.equals(estado)) {
+			return true;
+		}
+		return EstadosReserva.PENDIENTE_PAGO.equals(estado) && reserva.getExpiraEn() != null
+				&& reserva.getExpiraEn().isAfter(LocalDateTime.now());
+	}
+
+	private LocalTime finDe(Reserva reserva) {
+		LocalTime inicio = reserva.getHoraInicio();
+		int minutos = reserva.getDuracionMinutos() == null ? 0 : Math.max(reserva.getDuracionMinutos(), 0);
+		LocalTime porDuracion = inicio.plusMinutes(minutos);
+		LocalTime fin = reserva.getHoraFin();
+		if (fin == null || !fin.isAfter(inicio)) {
+			return porDuracion;
+		}
+		return fin.isAfter(porDuracion) ? fin : porDuracion;
+	}
+
+	private boolean seSolapan(LocalTime inicioA, LocalTime finA, LocalTime inicioB, LocalTime finB) {
+		return inicioA.isBefore(finB) && inicioB.isBefore(finA);
+	}
+
+	private Reserva asegurarLineas(Reserva reserva) {
+		if (!reserva.prestacionesGuardadas().isEmpty()) {
+			return reserva;
+		}
+		Prestacion prestacion = new Prestacion();
+		prestacion.setOrden(1);
+		prestacion.setServicioId(reserva.getServicioId());
+		prestacion.setNombreServicio(reserva.getNombreServicio());
+		prestacion.setNombreCategoria(reserva.getNombreCategoria() == null ? "" : reserva.getNombreCategoria());
+		prestacion.setDuracionMinutos(reserva.getDuracionMinutos());
+		prestacion.setPrecio(reserva.getMontoTotal());
+		prestacion.setProfesionalId(reserva.getProfesionalId());
+		prestacion.setNombreProfesional(reserva.getNombreProfesional());
+		prestacion.setHoraInicio(reserva.getHoraInicio());
+		prestacion.setHoraFin(reserva.getHoraFin());
+		reserva.agregarPrestacion(prestacion);
+		return reservaRepository.save(reserva);
+	}
+
 	public Reserva buscar(Long id) {
 		return reservaRepository.findById(id)
 				.orElseThrow(() -> new RecursoNoEncontradoException("No existe la reserva"));
@@ -192,7 +329,7 @@ public class ReservaService {
 		if ("ADMIN".equals(sesion.getRol())) {
 			return;
 		}
-		if (!reserva.getIdCliente().equals(sesion.getId())) {
+		if (reserva.getIdCliente() == null || !reserva.getIdCliente().equals(sesion.getId())) {
 			throw new AccesoDenegadoException("No puede operar una reserva de otro cliente");
 		}
 	}
@@ -279,7 +416,7 @@ public class ReservaService {
 
 	public Reserva cancelarCliente(Long id, SesionDTO sesion, String motivo) {
 		Reserva reserva = buscar(id);
-		if (!reserva.getIdCliente().equals(sesion.getId())) {
+		if (reserva.getIdCliente() == null || !reserva.getIdCliente().equals(sesion.getId())) {
 			throw new AccesoDenegadoException("No puede cancelar una reserva de otro cliente");
 		}
 		if (!esFutura(reserva)) {
@@ -297,7 +434,7 @@ public class ReservaService {
 
 	public Reserva moverCliente(Long id, SesionDTO sesion, MoverReservaRequest datos) {
 		Reserva reserva = buscar(id);
-		if (!reserva.getIdCliente().equals(sesion.getId())) {
+		if (reserva.getIdCliente() == null || !reserva.getIdCliente().equals(sesion.getId())) {
 			throw new AccesoDenegadoException("No puede modificar una reserva de otro cliente");
 		}
 		if (!esFutura(reserva)) {
@@ -350,14 +487,31 @@ public class ReservaService {
 
 	public Reserva registrarSaldo(Long reservaId, String authorization) {
 		Reserva reserva = buscar(reservaId);
-		if (!EstadosReserva.CONFIRMADA.equals(reserva.getEstado())) {
+		boolean enProceso = EstadosReserva.EN_PROCESO.equals(reserva.getEstado());
+		if (!EstadosReserva.CONFIRMADA.equals(reserva.getEstado()) && !enProceso) {
 			throw new ReglaNegocioException("La cita debe estar confirmada para registrar el saldo");
 		}
 		int saldo = reserva.getMontoTotal() - reserva.getMontoPagado();
 		pagoCliente.registrar(reserva, "SALDO", saldo, true, authorization);
 		reserva.setMontoPagado(reserva.getMontoTotal());
-		reserva.setEstado(EstadosReserva.PAGADA_COMPLETA);
+		if (!enProceso) {
+			reserva.setEstado(EstadosReserva.PAGADA_COMPLETA);
+		}
 		return reservaRepository.save(reserva);
+	}
+
+	private boolean abonoAsegurado(Reserva reserva) {
+		String estado = reserva.getEstado();
+		return EstadosReserva.CONFIRMADA.equals(estado) || EstadosReserva.PAGADA_COMPLETA.equals(estado)
+				|| EstadosReserva.EN_PROCESO.equals(estado);
+	}
+
+	public Reserva pagarAbonoCliente(Long reservaId, SesionDTO sesion, String authorization) {
+		Reserva reserva = buscar(reservaId);
+		if (reserva.getIdCliente() == null || !reserva.getIdCliente().equals(sesion.getId())) {
+			throw new AccesoDenegadoException("No puede pagar el abono de una reserva de otro cliente");
+		}
+		return registrarManual(reservaId, authorization);
 	}
 
 	public Reserva registrarManual(Long reservaId, String authorization) {
@@ -389,6 +543,9 @@ public class ReservaService {
 				reserva.agregarPrestacion(prestacion);
 			}
 		}
+		if (reserva.getIdCliente() != null) {
+			verificarClienteLibre(reserva.getIdCliente(), fecha, inicio, cursor, reserva.getId());
+		}
 		reserva.setFecha(fecha);
 		reserva.setHoraInicio(inicio);
 		reserva.setHoraFin(cursor);
@@ -400,6 +557,7 @@ public class ReservaService {
 		fila.setIdCliente(visita.getIdCliente());
 		fila.setCorreoCliente(visita.getCorreoCliente());
 		fila.setNombreCliente(visita.getNombreCliente());
+		fila.setTelefonoCliente(visita.getTelefonoCliente());
 		fila.setServicioId(prestacion.getServicioId());
 		fila.setNombreServicio(prestacion.getNombreServicio());
 		fila.setDuracionMinutos(prestacion.getDuracionMinutos());

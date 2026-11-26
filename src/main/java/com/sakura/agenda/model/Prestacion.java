@@ -60,4 +60,7 @@ public class Prestacion {
 	@Column(nullable = false)
 	private LocalTime horaFin;
 
+	@Column(nullable = false)
+	private boolean iniciada = false;
+
 }

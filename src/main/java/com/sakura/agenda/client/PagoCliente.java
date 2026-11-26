@@ -1,5 +1,6 @@
 package com.sakura.agenda.client;
 
+import java.util.HashMap;
 import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,15 +30,17 @@ public class PagoCliente {
 			if (authorization != null) {
 				headers.set(HttpHeaders.AUTHORIZATION, authorization);
 			}
-			Map<String, Object> cuerpo = Map.of(
-					"reservaId", reserva.getId(),
-					"idCliente", reserva.getIdCliente(),
-					"nombreCliente", reserva.getNombreCliente(),
-					"nombreServicio", reserva.getNombreServicio(),
-					"fechaCita", reserva.getFecha().toString(),
-					"tipo", tipo,
-					"monto", monto,
-					"aprobado", aprobado);
+			Map<String, Object> cuerpo = new HashMap<>();
+			cuerpo.put("reservaId", reserva.getId());
+			if (reserva.getIdCliente() != null) {
+				cuerpo.put("idCliente", reserva.getIdCliente());
+			}
+			cuerpo.put("nombreCliente", reserva.getNombreCliente());
+			cuerpo.put("nombreServicio", reserva.getNombreServicio());
+			cuerpo.put("fechaCita", reserva.getFecha().toString());
+			cuerpo.put("tipo", tipo);
+			cuerpo.put("monto", monto);
+			cuerpo.put("aprobado", aprobado);
 			restTemplate.exchange(baseUrl + "/api/v1/pagos/registro", HttpMethod.POST, new HttpEntity<>(cuerpo, headers),
 					String.class);
 		} catch (RestClientException ex) {

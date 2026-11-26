@@ -35,7 +35,7 @@ public class Reserva {
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	private Long id;
 
-	@Column(nullable = false)
+	@Column
 	private Long idCliente;
 
 	@Column(nullable = false, length = 250)
@@ -43,6 +43,9 @@ public class Reserva {
 
 	@Column(nullable = false, length = 120)
 	private String nombreCliente;
+
+	@Column(length = 20)
+	private String telefonoCliente;
 
 	@Column(nullable = false)
 	private Long servicioId;

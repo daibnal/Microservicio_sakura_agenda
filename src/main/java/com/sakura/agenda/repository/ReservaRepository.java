@@ -66,4 +66,15 @@ public interface ReservaRepository extends JpaRepository<Reserva, Long> {
 			@Param("horaInicio") LocalTime horaInicio, @Param("horaFin") LocalTime horaFin,
 			@Param("ahora") LocalDateTime ahora);
 
+	@Query("""
+			select distinct r from Reserva r
+			left join r.prestaciones prestacion
+			where r.fecha = :fecha
+			  and r.estado <> 'CANCELADA'
+			  and r.estado <> 'LIBERADA'
+			  and (r.profesionalId = :profesionalId or prestacion.profesionalId = :profesionalId)
+			order by r.horaInicio
+			""")
+	List<Reserva> findTurnos(@Param("profesionalId") Long profesionalId, @Param("fecha") LocalDate fecha);
+
 }

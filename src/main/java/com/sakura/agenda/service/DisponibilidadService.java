@@ -48,7 +48,7 @@ public class DisponibilidadService {
 		if (!servicio.isActivo()) {
 			throw new ReglaNegocioException("El servicio no está disponible");
 		}
-		if (!realiza(profesionalId, servicioId)) {
+		if (!realiza(profesional, servicio)) {
 			throw new ReglaNegocioException("El profesional no realiza este servicio");
 		}
 		if (ausente(profesionalId, fecha)) {
@@ -66,6 +66,7 @@ public class DisponibilidadService {
 		if (!cabeEnTurno(turnos, horaInicio, horaFin)) {
 			throw new ReglaNegocioException("El horario está fuera del turno del profesional");
 		}
+		HorarioSalon.validar(fecha, horaInicio, servicio.getDuracionMinutos());
 		if (caeEnAlmuerzo(turnos, horaInicio, horaFin)) {
 			throw new ReglaNegocioException("El horario corresponde al descanso del profesional");
 		}
@@ -87,7 +88,7 @@ public class DisponibilidadService {
 		if (!profesional.isActivo() || !servicio.isActivo()) {
 			return List.of();
 		}
-		if (!realiza(profesionalId, servicioId)) {
+		if (!realiza(profesional, servicio)) {
 			return List.of();
 		}
 		if (ausente(profesionalId, fecha)) {
@@ -113,7 +114,8 @@ public class DisponibilidadService {
 				boolean bloqueado = !bloqueoRepository.buscarCruces(fecha, cursor, horaFin).isEmpty();
 				boolean ocupado = !reservaRepository.buscarCruces(profesionalId, fecha, cursor, horaFin, LocalDateTime.now())
 						.isEmpty();
-				if (!yaPaso && !muyPronto && !almuerzo && !bloqueado && !ocupado) {
+				boolean fueraDeSalon = !HorarioSalon.acepta(fecha, cursor, servicio.getDuracionMinutos());
+				if (!yaPaso && !muyPronto && !almuerzo && !bloqueado && !ocupado && !fueraDeSalon) {
 					huecos.add(new Hueco(cursor, horaFin));
 				}
 				cursor = horaFin;
@@ -122,9 +124,13 @@ public class DisponibilidadService {
 		return huecos;
 	}
 
-	private boolean realiza(Long profesionalId, Long servicioId) {
-		return personalCliente.servicios(profesionalId).stream()
-				.anyMatch(servicio -> servicioId.equals(servicio.getId()));
+	private boolean realiza(ProfesionalDTO profesional, ServicioDTO servicio) {
+		String categoria = servicio.getCategoria() == null ? "" : servicio.getCategoria().getNombre();
+		if (Especialidades.coincide(profesional.getEspecialidad(), categoria)) {
+			return true;
+		}
+		return personalCliente.servicios(profesional.getId()).stream()
+				.anyMatch(item -> servicio.getId().equals(item.getId()));
 	}
 
 	private boolean ausente(Long profesionalId, LocalDate fecha) {

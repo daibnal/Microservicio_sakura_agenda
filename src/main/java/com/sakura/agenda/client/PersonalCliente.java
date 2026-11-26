@@ -23,6 +23,23 @@ public class PersonalCliente {
 	@Value("${sakura.personal.url}")
 	private String baseUrl;
 
+	public ProfesionalDTO porUsuario(Long usuarioId) {
+		try {
+			ProfesionalDTO profesional = restTemplate.getForObject(
+					baseUrl + "/api/v1/profesionales/por-usuario/" + usuarioId, ProfesionalDTO.class);
+			if (profesional == null || profesional.getId() == null) {
+				throw new RecursoNoEncontradoException("No hay un profesional vinculado a esta cuenta");
+			}
+			return profesional;
+		} catch (HttpClientErrorException.NotFound ex) {
+			throw new RecursoNoEncontradoException("No hay un profesional vinculado a esta cuenta");
+		} catch (RecursoNoEncontradoException ex) {
+			throw ex;
+		} catch (RestClientException ex) {
+			throw new ReglaNegocioException("No se pudo consultar el personal");
+		}
+	}
+
 	public ProfesionalDTO obtener(Long id) {
 		try {
 			ProfesionalDTO profesional = restTemplate.getForObject(baseUrl + "/api/v1/profesionales/" + id,

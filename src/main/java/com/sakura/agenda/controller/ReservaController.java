@@ -21,6 +21,8 @@ import org.springframework.web.bind.annotation.RestController;
 import com.sakura.agenda.client.SesionDTO;
 import com.sakura.agenda.client.SesionGuard;
 import com.sakura.agenda.model.CancelacionRequest;
+import com.sakura.agenda.model.ComenzarRequest;
+import com.sakura.agenda.model.TurnosDia;
 import com.sakura.agenda.model.Hueco;
 import com.sakura.agenda.model.MoverReservaRequest;
 import com.sakura.agenda.model.PagoRequest;
@@ -49,6 +51,20 @@ public class ReservaController {
 	public List<Hueco> disponibilidad(@RequestParam Long profesionalId, @RequestParam Long servicioId,
 			@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fecha) {
 		return disponibilidadService.listarHuecos(profesionalId, servicioId, fecha);
+	}
+
+	@GetMapping("/mis-turnos")
+	public TurnosDia misTurnos(@RequestHeader(value = "Authorization", required = false) String authorization,
+			@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fecha) {
+		return reservaService.misTurnos(sesionGuard.exigirProfesional(authorization), fecha);
+	}
+
+	@PostMapping("/{id}/prestaciones/{prestacionId}/comenzar")
+	public Reserva comenzar(@RequestHeader(value = "Authorization", required = false) String authorization,
+			@PathVariable Long id, @PathVariable Long prestacionId,
+			@RequestBody(required = false) ComenzarRequest datos) {
+		return reservaService.comenzar(id, prestacionId, sesionGuard.exigirProfesional(authorization), datos,
+				authorization);
 	}
 
 	@GetMapping("/mias")
@@ -89,6 +105,11 @@ public class ReservaController {
 			@PathVariable Long profesionalId) {
 		sesionGuard.exigirAdmin(authorization);
 		return Map.of("existe", reservaService.tieneReservas(profesionalId));
+	}
+
+	@PostMapping("/invitado")
+	public ResponseEntity<ResultadoReserva> crearInvitado(@Valid @RequestBody ReservaRequest datos) {
+		return new ResponseEntity<>(reservaService.crearInvitado(datos), HttpStatus.CREATED);
 	}
 
 	@PostMapping
@@ -165,6 +186,13 @@ public class ReservaController {
 			@PathVariable Long id) {
 		sesionGuard.exigirAdmin(authorization);
 		return reservaService.registrarSaldo(id, authorization);
+	}
+
+	@PostMapping("/{id}/pagos/abono")
+	public Reserva pagarAbonoCliente(@RequestHeader(value = "Authorization", required = false) String authorization,
+			@PathVariable Long id) {
+		SesionDTO sesion = sesionGuard.exigirSesion(authorization);
+		return reservaService.pagarAbonoCliente(id, sesion, authorization);
 	}
 
 	@PostMapping("/{id}/pagos/manual")
